@@ -1,0 +1,39 @@
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE files
+.vscode/
+.idea/
+
+# Secrets and configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Generated FHIR data and local pipeline state
+output/
+*.log
+
+# Local database backups
+*.sql
+*.dump
+*.backup
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local backup scripts
+*_backup.py
+tools/validator_cli.jar
