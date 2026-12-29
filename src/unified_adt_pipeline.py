@@ -1,11 +1,44 @@
-
+import re
+from quality_gate import parse_with_quality_gate
 from pathlib import Path
 from uuid import uuid4
 from hashlib import sha256
+from functools import partial
+from quality_event_store import record_quality_event
 import json
 import os
 import sys
 import subprocess
+
+def parse_validated_adt(
+    message,
+    *,
+    record_quality=False,
+    hl7_control_id=None,
+    run_id=None
+):
+
+    recorder = (
+        partial(
+            record_quality_event,
+            source_system=SOURCE,
+            hl7_control_id=hl7_control_id,
+            run_id=run_id
+        )
+        if record_quality
+        else None
+    )
+
+    parsed = parse_with_quality_gate(
+        message,
+        expected_type="ADT^A01",
+        parser=parse_hl7,
+        event_recorder=recorder
+    )
+
+    print("Clinical data quality: PASS")
+
+    return parsed
 
 from transform_adt import (
     read_hl7,
@@ -30,13 +63,25 @@ VALIDATOR = ROOT / "tools" / "validator_cli.jar"
 SOURCE = "UNIFIED_SYNTHETIC_PIPELINE"
 
 
-def state_path(test_mode):
-    name = (
-        "recovery_test_state.json"
+def state_path(test_mode, run_id=None):
+
+    prefix = (
+        "recovery_test_state"
         if test_mode
-        else "pipeline_state.json"
+        else "pipeline_state"
     )
-    return OUTPUT / name
+
+    if run_id is not None:
+
+        if not re.fullmatch(
+            r"[a-z0-9][a-z0-9_-]{0,63}",
+            run_id
+        ):
+            raise ValueError("Invalid run ID")
+
+        prefix += f"_{run_id}"
+
+    return OUTPUT / f"{prefix}.json"
 
 
 def save_state(state, path):
@@ -68,7 +113,12 @@ def load_state(path):
     return state
 
 
-def build_resources(state):
+def build_resources(
+    state,
+    *,
+    record_quality=False,
+    run_id=None
+):
     message = read_hl7(
         ROOT / "hl7" / "samples" / "adt_a01.hl7"
     )
@@ -101,7 +151,12 @@ def build_resources(state):
 
         updated.append("|".join(fields))
 
-    segments = parse_hl7("\r".join(updated) + "\r")
+    segments = parse_validated_adt(
+        "\r".join(updated),
+        record_quality=record_quality,
+        hl7_control_id=state["control_id"],
+        run_id=run_id
+    )
 
     patient = convert_patient(segments)
     patient["id"] = state["patient_id"]
@@ -447,7 +502,23 @@ def complete_state(
 
 
 def main():
-    args = set(sys.argv[1:])
+    raw_args = sys.argv[1:]
+
+    run_id_args = [
+        arg.split("=", 1)[1]
+        for arg in raw_args
+        if arg.startswith("--run-id=")
+    ]
+
+    if len(run_id_args) > 1:
+        raise ValueError("Only one run ID is allowed")
+
+    run_id = run_id_args[0] if run_id_args else None
+
+    args = {
+        arg for arg in raw_args
+        if not arg.startswith("--run-id=")
+    }
 
     allowed = {
         "--execute",
@@ -482,7 +553,13 @@ def main():
             "Crash injection is not allowed during recovery"
         )
 
-    path = state_path(test_mode)
+    path = state_path(test_mode, run_id)
+
+    if resume and not path.exists():
+        raise ValueError(
+            "Cannot resume a run that does not exist"
+        )
+
     state = load_state(path)
 
     if execute and state.get("completed"):
@@ -496,9 +573,16 @@ def main():
     print("Control ID:", state["control_id"])
     print("Test mode:", test_mode)
 
-    patient, encounter = build_resources(state)
+    patient, encounter = build_resources(
+        state,
+        record_quality=execute,
+        run_id=run_id
+    )
 
     prefix = "recovery_test_" if test_mode else ""
+
+    if run_id:
+        prefix += f"{run_id}_"
 
     validate_resource(
         patient, prefix + "patient.json"

@@ -30,6 +30,9 @@ output/
 *.dump
 *.backup
 
+# Allow version-controlled database migrations
+!db/migrations/*.sql
+
 # OS files
 .DS_Store
 Thumbs.db
